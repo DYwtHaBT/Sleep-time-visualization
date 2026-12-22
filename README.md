@@ -19,3 +19,6 @@ A single-file web tool that turns a sleep log into a nightly time-range chart.
 - 时长核对，导出 PNG
 
 时间按钟表时间计算，不处理夏令时切换。
+
+## Credits
+Made by dywthabt. Code written with help from Claude (Anthropic).
