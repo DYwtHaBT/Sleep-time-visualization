@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>睡眠时间图转换器</title>
+<meta name="claude:search" content="把 Excel 睡眠记录转换成时间范围图。上传含日期、第一段、第二段、时长四列的表格，每晚显示为一根从入睡到苏醒的竖条，可导出 PNG。">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#f3f4fb;--fg:#1d1d3a;--mute:#62627f;--line:#c9cae3;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14142a;--fg:#ececf8;--mute:#a5a5c4;--line:#3a3a5e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14142a;--fg:#ececf8;--mute:#a5a5c4;--line:#3a3a5e;color-scheme:dark}
+*{box-sizing:inherit}body{margin:0;padding:20px 16px;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,"PingFang SC",sans-serif}
+h1{font-size:22px;margin:0 0 4px}p{margin:4px 0;color:var(--mute)}
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:14px 0}
+select{font:inherit;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px}
+button,.file{font:inherit;border:1px solid var(--line);background:transparent;color:var(--fg);border-radius:6px;padding:6px 14px;cursor:pointer}
+.file{background:#4B4AD9;color:#fff;border:0}.file input{position:absolute;opacity:0;width:1px}.file:focus-within{outline:2px solid var(--fg)}
+#wrap{overflow-x:auto;background:#fff;border-radius:6px}canvas{display:block}
+#info{min-height:26px;color:var(--fg)}#warn{font-size:13px}
+</style></head><body>
+<h1>睡眠时间图转换器</h1>
+<p>上传 Excel 或 CSV（日期、第一段、第二段、时长）。文件只在你的浏览器里处理。</p>
+<div class="bar">
+<label class="file">选择文件<input type="file" id="f" accept=".xlsx,.xls,.csv"></label>
+<label>范围 <select id="range" disabled><option value="all">全部</option></select></label>
+<label>纵轴 <select id="yaxis"><option value="auto">自适应</option><option value="day">24 小时</option></select></label>
+<label>第一段 <input type="color" id="c1" value="#4b4ad9"></label>
+<label>第二段 <input type="color" id="c2" value="#4a90d9"></label>
+<label><input type="checkbox" id="fit"> 缩放到一屏</label>
+<button id="png" hidden>保存 PNG</button>
+</div>
+<p id="info">还没有数据。选择文件后，点任意竖条可查看当晚详情。</p>
+<div id="wrap"><canvas id="cv" width="0" height="0"></canvas></div>
+<div id="warn"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv');let rows=[],bad=[],geo,dl;
+const times=s=>[...String(s??'').matchAll(/(\d{1,2})\s*[:：]\s*(\d{2})/g)].map(m=>+m[1]*60+ +m[2]);
+const after=(t,ref)=>{while(t<ref)t+=1440;return t};
+const hm=m=>Math.floor(m/60)+'h'+String(m%60).padStart(2,'0')+'m';
+const clock=t=>String(Math.floor(t/60)%24).padStart(2,'0')+':'+String(t%60).padStart(2,'0');
+function parse(data){
+  rows=[];bad=[];
+  data.slice(1).forEach((r,i)=>{
+    if(!r||!r.some(x=>String(x??'').trim()))return;
+    const n=i+2,date=String(r[0]??'').split(/[—–~～至→-]+/).map(x=>x.trim()).filter(Boolean).join('—'),a=times(r[1]),b=times(r[2]),seg=[];
+    if(a.length<2){bad.push(`第 ${n} 行：第一段读不出时间，这一晚留空`);rows.push({date,seg});return}
+    const s=a[0]<720?a[0]+1440:a[0];seg.push([s,after(a[1],s)]);
+    if(b.length>=2){const s2=after(b[0],seg[0][1]);seg.push([s2,after(b[1],s2)])}
+    const total=seg.reduce((t,x)=>t+x[1]-x[0],0),d=[...String(r[3]??'').matchAll(/(\d+)\s*[h:：]\s*(\d*)|(\d+)\s*m/gi)].reduce((t,m)=>t+(m[3]?+m[3]:m[1]*60+ +m[2]),0);
+    if(total>960||(seg[1]&&seg[1][0]-seg[0][1]>720))bad.push(`第 ${n} 行：时间看起来不对，请检查是否写错`);
+    else if(d&&Math.abs(d-total)>1)bad.push(`第 ${n} 行：表里时长是 ${hm(d)}，按起止时间算是 ${hm(total)}`);
+    rows.push({date,seg,total});
+  });
+}
+const month=r=>parseInt(r.date,10);
+function view(){const v=$('range').value;return v==='all'?rows:rows.filter(r=>(v[0]==='q'?Math.ceil(month(r)/3):month(r))===+v.slice(1))}
+function options(){
+  const ms=[...new Set(rows.map(month).filter(m=>m>=1&&m<=12))].sort((a,b)=>a-b),qs=[...new Set(ms.map(m=>Math.ceil(m/3)))];
+  const group=(label,list)=>{const g=document.createElement('optgroup');g.label=label;g.append(...list.map(([t,v])=>new Option(t,v)));return g};
+  $('range').replaceChildren(new Option('全部','all'),group('按季度',qs.map(q=>[`第 ${q} 季度（${q*3-2}–${q*3} 月）`,'q'+q])),group('按月',ms.map(m=>[m+' 月','m'+m])));
+  $('range').disabled=false;
+}
+function summary(){
+  const v=view(),ok=v.filter(r=>r.seg.length);
+  $('info').textContent=`共 ${v.length} 晚`+(ok.length?`，平均睡眠 ${hm(Math.round(ok.reduce((t,r)=>t+r.total,0)/ok.length))}`:'')+'。点竖条看详情。';
+}
+function draw(){
+  const list=view();
+  if(!rows.length)return;
+  const all=list.flatMap(r=>r.seg.flat()),day=$('yaxis').value==='day';
+  let lo=all.length?Math.floor(Math.min(...all)/60)*60:1080,hi=all.length?Math.ceil(Math.max(...all)/60)*60:2520;
+  if(day){lo=Math.min(lo,1080);hi=Math.max(hi,lo+1440)}
+  const L=52,T=40,H=day?600:460,B=104,avail=$('wrap').clientWidth;
+  const room=(avail-L-10)/list.length;
+  const step=$('fit').checked?Math.max(room,.5):$('range').value==='all'?15:Math.min(Math.max(room,15),28);
+  const W=Math.max(L+step*list.length+10,avail),h=T+H+B,k=Math.min(devicePixelRatio||1,16000/W,2);
+  cv.width=W*k;cv.height=h*k;cv.style.width=W+'px';cv.style.height=h+'px';
+  const g=cv.getContext('2d');g.scale(k,k);g.fillStyle='#fff';g.fillRect(0,0,W,h);g.font='12px system-ui';
+  const y=t=>T+(t-lo)/(hi-lo)*H;
+  g.textBaseline='middle';g.textAlign='right';
+  for(let t=lo;t<=hi;t+=60){g.fillStyle='#e6e6f0';g.fillRect(L,y(t),W-L,1);g.fillStyle='#55556a';g.fillText(clock(t),L-8,y(t))}
+  const every=Math.max(1,Math.ceil(13/step));g.textAlign='center';
+  list.forEach((r,i)=>{
+    const x=L+i*step;
+    r.seg.forEach((s,j)=>{g.fillStyle=$(j?'c2':'c1').value;g.fillRect(x+step*.15,y(s[0]),step*.7,Math.max(y(s[1])-y(s[0]),1))});
+    if(i%every===0){g.save();g.translate(x+step/2,T+H+8);g.rotate(-Math.PI/2);g.textAlign='right';g.fillStyle='#55556a';g.fillText(r.date,0,0);g.restore()}
+  });
+  g.fillText('日期',W/2,h-14);g.textAlign='left';
+  [['第一段','c1',L],['第二段','c2',L+80]].forEach(([n,c,x])=>{g.fillStyle=$(c).value;g.fillRect(x,14,12,12);g.fillStyle='#1d1d3a';g.fillText(n,x+18,20)});
+  geo={L,step};
+}
+$('f').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  try{
+    const buf=await file.arrayBuffer();
+    const wb=/\.csv$/i.test(file.name)?XLSX.read(new TextDecoder().decode(buf),{type:'string',raw:true}):XLSX.read(buf);
+    parse(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,blankrows:true}));
+    const ok=rows.filter(r=>r.seg.length);
+    if(!ok.length){$('info').textContent='没有读到时间。请确认数据在第一个工作表，且第二列是“23:20——8:30”这样的格式。';return}
+    options();summary();
+    $('warn').replaceChildren(...bad.map(t=>Object.assign(document.createElement('p'),{textContent:t})));
+    draw();$('png').hidden=!dl;
+  }catch(err){$('info').textContent='打不开这个文件，请另存为 .xlsx 后再试。'}
+};
+cv.onclick=e=>{
+  const r=view()[Math.floor((e.offsetX-geo.L)/geo.step)];if(!r)return;
+  $('info').textContent=r.date+'：'+(r.seg.length?r.seg.map(s=>clock(s[0])+'–'+clock(s[1])).join('，')+'，共 '+hm(r.total):'无数据');
+};
+$('range').onchange=()=>{summary();$('wrap').scrollLeft=0;draw()};
+['c1','c2','fit','yaxis'].forEach(i=>$(i).oninput=draw);addEventListener('resize',draw);
+(async()=>{dl=await window.claude?.use?.('downloads')||{save:async({filename,data})=>{const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}};$('png').hidden=!(dl&&rows.length)})();
+$('png').onclick=()=>cv.toBlob(async b=>{try{await dl.save({filename:`sleep-chart-${$('range').value}.png`,data:b})}catch(e){$('info').textContent='图片没有保存。'}});
+</script></body></html>
